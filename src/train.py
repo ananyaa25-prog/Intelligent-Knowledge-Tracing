@@ -6,7 +6,6 @@ import time
 import numpy as np
 import torch
 import torch.nn as nn
-from sklearn.metrics import roc_auc_score
 
 from model import GatedKTModel
 from graph_encoder import adjacency_to_edge_index
@@ -53,6 +52,7 @@ def masked_auc(pred, target, mask):
     target_np = target.numpy().flatten()[mask_np]
     if len(np.unique(target_np)) < 2:
         return float("nan")  # AUC undefined if batch has only one class
+    from sklearn.metrics import roc_auc_score  # imported here so the web service does not need sklearn
     return roc_auc_score(target_np, pred_np)
 
 

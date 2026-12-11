@@ -1,9 +1,8 @@
 # Runtime packages for the hosted app (Dockerfile). torch is installed first from the CPU index.
-torch-geometric==2.8.0.post1
+# Kept small so the app fits a 512 MB free hosting plan: torch-geometric, scikit-learn, pandas and
+# scipy are not needed to serve (src/graph_encoder.py has a plain-PyTorch graph layer that loads the
+# same weights). Training and benchmarks still use requirements.txt.
 numpy==2.4.6
-pandas==3.0.5
-scipy==1.17.1
-scikit-learn==1.9.1
 matplotlib==3.11.2
 fastapi==0.143.0
 uvicorn==0.54.0

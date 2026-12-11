@@ -15,7 +15,73 @@ catch bugs here, not three files downstream during model training.
 import pickle
 import torch
 import torch.nn as nn
-from torch_geometric.nn import GATConv
+import torch.nn.functional as F
+
+try:
+    from torch_geometric.nn import GATConv
+except ImportError:  # light hosting image: no torch_geometric installed
+    GATConv = None
+
+
+class _TorchGATConv(nn.Module):
+    """
+    Plain-PyTorch copy of torch_geometric's GATConv forward pass for the
+    configuration used here (heads, edge_dim=1, concat=True, dropout=0,
+    add_self_loops=True with fill_value='mean', bias=True). Parameter names
+    and shapes match PyG, so checkpoints trained with PyG load unchanged.
+    Used only when torch_geometric is not installed (hosting with little memory).
+    """
+    def __init__(self, in_channels: int, out_channels: int, heads: int = 1, edge_dim: int = 1,
+                 negative_slope: float = 0.2):
+        super().__init__()
+        self.heads, self.out_channels, self.negative_slope = heads, out_channels, negative_slope
+        self.lin = nn.Linear(in_channels, heads * out_channels, bias=False)
+        self.att_src = nn.Parameter(torch.empty(1, heads, out_channels))
+        self.att_dst = nn.Parameter(torch.empty(1, heads, out_channels))
+        self.lin_edge = nn.Linear(edge_dim, heads * out_channels, bias=False)
+        self.att_edge = nn.Parameter(torch.empty(1, heads, out_channels))
+        self.bias = nn.Parameter(torch.zeros(heads * out_channels))
+        for p in (self.att_src, self.att_dst, self.att_edge):
+            nn.init.xavier_uniform_(p)
+
+    def forward(self, x, edge_index, edge_attr=None):
+        n, h, c = x.size(0), self.heads, self.out_channels
+        x = self.lin(x).view(n, h, c)
+        alpha_src = (x * self.att_src).sum(-1)
+        alpha_dst = (x * self.att_dst).sum(-1)
+
+        # remove existing self loops, then add one per node (edge attr = mean of incoming)
+        keep = edge_index[0] != edge_index[1]
+        edge_index = edge_index[:, keep]
+        loop = torch.arange(n, device=x.device)
+        if edge_attr is not None:
+            edge_attr = edge_attr[keep]
+            if edge_attr.dim() == 1:
+                edge_attr = edge_attr.unsqueeze(-1)
+            sums = torch.zeros(n, edge_attr.size(1), dtype=edge_attr.dtype, device=x.device)
+            sums.index_add_(0, edge_index[1], edge_attr)
+            counts = torch.zeros(n, dtype=edge_attr.dtype, device=x.device)
+            counts.index_add_(0, edge_index[1], torch.ones_like(edge_index[1], dtype=edge_attr.dtype))
+            edge_attr = torch.cat([edge_attr, sums / counts.clamp(min=1).unsqueeze(-1)], dim=0)
+        edge_index = torch.cat([edge_index, torch.stack([loop, loop])], dim=1)
+        src, dst = edge_index[0], edge_index[1]
+
+        alpha = alpha_src[src] + alpha_dst[dst]
+        if edge_attr is not None:
+            e = self.lin_edge(edge_attr).view(-1, h, c)
+            alpha = alpha + (e * self.att_edge).sum(-1)
+        alpha = F.leaky_relu(alpha, self.negative_slope)
+
+        # softmax over the incoming edges of each destination node
+        amax = torch.full((n, h), float("-inf"), dtype=alpha.dtype, device=x.device)
+        amax = amax.scatter_reduce(0, dst.unsqueeze(-1).expand(-1, h), alpha, reduce="amax", include_self=True)
+        alpha = (alpha - amax[dst]).exp()
+        denom = torch.zeros(n, h, dtype=alpha.dtype, device=x.device).index_add_(0, dst, alpha)
+        alpha = alpha / (denom[dst] + 1e-16)
+
+        out = torch.zeros(n, h, c, dtype=x.dtype, device=x.device)
+        out.index_add_(0, dst, x[src] * alpha.unsqueeze(-1))
+        return out.view(n, h * c) + self.bias
 
 
 GRAPH_PATH = "data/processed/skill_graph.pkl"
@@ -43,7 +109,8 @@ class GraphEncoder(nn.Module):
     """
     def __init__(self, emb_dim: int, heads: int = 1):
         super().__init__()
-        self.gat = GATConv(emb_dim, emb_dim, heads=heads, edge_dim=1)
+        conv = GATConv if GATConv is not None else _TorchGATConv
+        self.gat = conv(emb_dim, emb_dim, heads=heads, edge_dim=1)
 
     def forward(self, skill_embeddings: torch.Tensor, edge_index: torch.Tensor,
                 edge_weight: torch.Tensor = None):

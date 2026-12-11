@@ -64,10 +64,8 @@ SEED42_CHECKPOINT_PATH = PROJECT_ROOT / "data" / "processed" / "best_full_gated_
 
 
 import io
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 import numpy as np
+# matplotlib is imported inside the gate-plot route, so the service starts with less memory.
 
 # Pydantic Request / Response Models
 class InteractionRecord(BaseModel):
@@ -1277,6 +1275,10 @@ def get_session_gate_plot(session_id: str):
     dim_order = np.argsort(-per_dim_std)
     g_sorted = g_full[:, dim_order]
     top5 = dim_order[:5]
+
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
 
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 7), gridspec_kw={'height_ratios': [1.2, 1]})
 
